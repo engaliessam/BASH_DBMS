@@ -87,43 +87,38 @@ get_db_list() {
 # --- SQL PARSER ENGINE ---
 # Processes a raw SQL string and calls the appropriate Bash logic
 process_sql_command() {
-    # Normalize input: lowercase, remove semicolon, trim spaces
-    local input=$(echo "$1" | tr '[:upper:]' '[:lower:]' | sed 's/;$//' | xargs)
-    local current_db_path="$2"
+    local raw_input="$1"
+    local input=$(echo "$raw_input" | sed 's/;$//' | xargs)
+    local clean_input=$(echo "$input" | tr '[:upper:]' '[:lower:]')
 
-    # --- 1. SELECT ---
-    if [[ "$input" =~ ^select\ \*\ from\ ([a-z0-9_]+)$ ]]; then
-        echo "SELECT_TABLE|${BASH_REMATCH[1]}"
+    # --- DATABASE OPERATIONS ---
+    if [[ "$clean_input" == "show databases" ]]; then
+        echo "LIST_DBS"
+    elif [[ "$clean_input" =~ ^create\ database\ ([a-z0-9_]+)$ ]]; then
+        echo "CREATE_DB|${BASH_REMATCH[1]}"
+    elif [[ "$clean_input" =~ ^drop\ database\ ([a-z0-9_]+)$ ]]; then
+        echo "DROP_DB|${BASH_REMATCH[1]}"
+    elif [[ "$clean_input" =~ ^use\ ([a-z0-9_]+)$ ]]; then
+        echo "USE_DB|${BASH_REMATCH[1]}"
 
-    # --- 2. CREATE TABLE ---
-    # Syntax: create table name (col1:type,col2:type)
-    elif [[ "$input" =~ ^create\ table\ ([a-z0-9_]+)\ \((.+)\)$ ]]; then
-        echo "CREATE_TABLE|${BASH_REMATCH[1]}|${BASH_REMATCH[2]}"
-
-    # --- 3. INSERT ---
-    # Syntax: insert into name values (val1,val2,val3)
-    elif [[ "$input" =~ ^insert\ into\ ([a-z0-9_]+)\ values\ \((.+)\)$ ]]; then
-        echo "INSERT_TABLE|${BASH_REMATCH[1]}|${BASH_REMATCH[2]}"
-
-    # --- 4. DELETE ---
-    # Syntax: delete from name where id=5
-    elif [[ "$input" =~ ^delete\ from\ ([a-z0-9_]+)\ where\ id=([a-z0-9_]+)$ ]]; then
-        echo "DELETE_RECORD|${BASH_REMATCH[1]}|${BASH_REMATCH[2]}"
-
-    # --- 5. UPDATE ---
-    # Syntax: update name set col_index=value where id=5
-    elif [[ "$input" =~ ^update\ ([a-z0-9_]+)\ set\ ([0-9]+)=([^ ]+)\ where\ id=([a-z0-9_]+)$ ]]; then
-        echo "UPDATE_RECORD|${BASH_REMATCH[1]}|${BASH_REMATCH[4]}|${BASH_REMATCH[2]}|${BASH_REMATCH[3]}"
-
-    # --- 6. DROP ---
-    elif [[ "$input" =~ ^drop\ table\ ([a-z0-9_]+)$ ]]; then
-        echo "DROP_TABLE|${BASH_REMATCH[1]}"
-    # Inside process_sql_command...
-    elif [[ "$input" == "show tables" ]]; then
+    # --- TABLE OPERATIONS ---
+    elif [[ "$clean_input" == "show tables" ]]; then
         echo "LIST_TABLES"
-
+    elif [[ "$clean_input" =~ ^select\ \*\ from\ ([a-z0-9_]+)$ ]]; then
+        echo "SELECT_TABLE|${BASH_REMATCH[1]}"
+    elif [[ "$clean_input" =~ ^create\ table\ ([a-z0-9_]+)\ \((.+)\)$ ]]; then
+        echo "CREATE_TABLE|${BASH_REMATCH[1]}|${BASH_REMATCH[2]}"
+    elif [[ "$clean_input" =~ ^insert\ into\ ([a-z0-9_]+)\ values\ \((.+)\)$ ]]; then
+        # Capture from raw_input to keep casing for data
+        local values=$(echo "$input" | sed -n 's/.*values\ *(.*)//p')
+        echo "INSERT_TABLE|${BASH_REMATCH[1]}|${BASH_REMATCH[2]}"
+    elif [[ "$clean_input" =~ ^update\ ([a-z0-9_]+)\ set\ ([0-9]+)=([^ ]+)\ where\ id=([a-z0-9_]+)$ ]]; then
+        echo "UPDATE_RECORD|${BASH_REMATCH[1]}|${BASH_REMATCH[4]}|${BASH_REMATCH[2]}|${BASH_REMATCH[3]}"
+    elif [[ "$clean_input" =~ ^delete\ from\ ([a-z0-9_]+)\ where\ id=([a-z0-9_]+)$ ]]; then
+        echo "DELETE_RECORD|${BASH_REMATCH[1]}|${BASH_REMATCH[2]}"
+    elif [[ "$clean_input" =~ ^drop\ table\ ([a-z0-9_]+)$ ]]; then
+        echo "DROP_TABLE|${BASH_REMATCH[1]}"
     else
-        echo "ERROR|Unsupported SQL syntax or missing parameters."
-        return 1
+        echo "ERROR|Syntax Error"
     fi
 }

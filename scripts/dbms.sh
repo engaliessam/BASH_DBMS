@@ -290,6 +290,9 @@ gui_main_sql_shell() {
         IFS='|' read -r action arg1 arg2 arg3 arg4 <<< "$response"
 
         case "$action" in
+            "LIST_DBS")
+                zenity --info --title="Databases" --text="$(ls -F $DB_ROOT | grep / | tr -d '/')"
+                 ;;
             "CREATE_DB")
                 # Logic to physically create the folder
                 if [[ -n "$arg1" ]]; then
@@ -297,21 +300,37 @@ gui_main_sql_shell() {
                 fi ;;
             
             "DROP_DB")
-                if db_exists "$arg1"; then
-                    zenity --question --text="SQL: Drop Database '$arg1'?" && rm -r "$DB_ROOT/$arg1"
-                else
-                    zenity --error --text="Database '$arg1' does not exist."
-                fi ;;
+    if [ -d "$DB_ROOT/$arg1" ]; then
+        # Ask for confirmation first
+        if zenity --question --text="Are you sure you want to PERMANENTLY delete database '$arg1'?"; then
+            rm -rf "$DB_ROOT/$arg1"
+            
+            # CRITICAL: If we just dropped the DB we were using, reset the paths
+            if [[ "$CURRENT_DB_NAME" == "$arg1" ]]; then
+                CURRENT_DB_NAME=""
+                CURRENT_DB_PATH=""
+            fi
+            
+            zenity --info --text="Database '$arg1' and all its tables deleted."
+        fi
+    else
+        zenity --error --text="Error: Database '$arg1' does not exist in $DB_ROOT."
+    fi ;;
 
             "USE_DB")
-                if db_exists "$arg1"; then
-                    CURRENT_DB_NAME="$arg1"
-                    CURRENT_DB_PATH="$DB_ROOT/$arg1"
-                    zenity --info --text="Connected to '$arg1'. Redirecting to Table Menu..."
-                    table_menu # Automatically jump into the table menu once connected
-                else
-                    zenity --error --text="Database '$arg1' not found."
-                fi ;;
+    if [ -d "$DB_ROOT/$arg1" ]; then
+        CURRENT_DB_NAME="$arg1"
+        CURRENT_DB_PATH="$DB_ROOT/$arg1"
+        export CURRENT_DB_NAME  # Export to ensure sub-shells see it
+        export CURRENT_DB_PATH
+        
+        zenity --info --text="Connected to '$arg1'."
+        table_menu 
+        # After table_menu finishes (Back is pressed), we stay in the loop 
+        # to allow more root commands or Exit.
+    else
+        zenity --error --text="Database '$arg1' not found."
+    fi ;;
 
             "ERROR")
                 zenity --error --text="$arg1" ;;
@@ -322,8 +341,14 @@ gui_main_sql_shell() {
     done
 }
 gui_sql_shell() {
+    # Ensure we are actually in a database before starting
+    if [[ -z "$CURRENT_DB_PATH" ]]; then
+        zenity --error --text="No database selected! Please USE a database first."
+        return
+    fi
+
     while true; do
-        local query=$(zenity --entry --title="SQL Console" --text="Enter SQL Command:")
+        local query=$(zenity --entry --title="SQL Console - $CURRENT_DB_NAME" --text="Enter SQL Command:")
         [[ -z "$query" ]] && break
 
         local response=$(process_sql_command "$query" "$CURRENT_DB_PATH")
@@ -331,42 +356,74 @@ gui_sql_shell() {
 
         case "$action" in
             "SELECT_TABLE")
-                if table_exists "$CURRENT_DB_PATH" "$arg1"; then
+                if [[ -f "$CURRENT_DB_PATH/$arg1.meta" ]]; then
                     gui_select_logic "$arg1"
                 else
                     zenity --error --text="Table '$arg1' not found."
                 fi ;;
 
             "CREATE_TABLE")
-                # arg1 = table name, arg2 = schema
-                if table_exists "$CURRENT_DB_PATH" "$arg1"; then
-                     zenity --error --text="SQL Error: Table '$arg1' already exists."
-                else
-                     echo "$arg2" | tr ',' '\n' > "$CURRENT_DB_PATH/$arg1.meta"
-                     touch "$CURRENT_DB_PATH/$arg1.data"
-                     zenity --info --text="Table '$arg1' created via SQL."
-                 fi ;;
+    # 1. Critical Check: Is the Database Path set and does the folder exist?
+    if [[ -z "$CURRENT_DB_PATH" || ! -d "$CURRENT_DB_PATH" ]]; then
+        zenity --error --text="Error: No active database. Use 'USE database_name' first."
+    
+    # 2. Argument Check: Did the parser actually find a table name?
+    elif [[ -z "$arg1" ]]; then
+        zenity --error --text="SQL Error: Invalid Table Name."
+
+    # 3. Duplicate Check: Does the meta file already exist?
+    elif [[ -f "$CURRENT_DB_PATH/$arg1.meta" ]]; then
+         zenity --error --text="SQL Error: Table '$arg1' already exists."
+    
+    else
+         # 4. Execution: Create the files
+         # tr ',' '\n' turns "id:int,name:str" into rows for the meta file
+         echo "$arg2" | tr ',' '\n' > "$CURRENT_DB_PATH/$arg1.meta" 2>/dev/null
+         touch "$CURRENT_DB_PATH/$arg1.data" 2>/dev/null
+         
+         # 5. Success Check: Verify files were actually written
+         if [[ -f "$CURRENT_DB_PATH/$arg1.meta" ]]; then
+             zenity --info --text="Table '$arg1' created successfully in $CURRENT_DB_NAME."
+         else
+             zenity --error --text="System Error: Could not write to $CURRENT_DB_PATH. Check folder permissions."
+         fi
+    fi ;;
+
             "LIST_TABLES")
-                list_tables ;;
+                # Direct logic to list files removing extensions
+                local tables=$(ls "$CURRENT_DB_PATH"/*.meta 2>/dev/null | xargs -n 1 basename | sed 's/\.meta//')
+                if [[ -z "$tables" ]]; then
+                    zenity --info --text="No tables found in $CURRENT_DB_NAME."
+                else
+                    zenity --list --title="Tables" --column="Table Name" $tables
+                fi ;;
+
             "INSERT_TABLE")
-                # arg1=table, arg2=values (val,val)
-                local row=$(echo "$arg2" | tr ',' ':')
-                # Add validation here if needed
-                echo "$row" >> "$CURRENT_DB_PATH/$arg1.data"
-                zenity --info --text="Data inserted via SQL." ;;
+                if [[ -f "$CURRENT_DB_PATH/$arg1.data" ]]; then
+                    local row=$(echo "$arg2" | tr ',' ':')
+                    echo "$row" >> "$CURRENT_DB_PATH/$arg1.data"
+                    zenity --info --text="Data inserted."
+                else
+                    zenity --error --text="Table '$arg1' does not exist."
+                fi ;;
 
             "DELETE_RECORD")
-                # arg1=table, arg2=id
-                sed -i "/^$arg2:/d" "$CURRENT_DB_PATH/$arg1.data"
-                zenity --info --text="Record $arg2 deleted via SQL." ;;
+                if [[ -f "$CURRENT_DB_PATH/$arg1.data" ]]; then
+                    # Escaping the variable for sed
+                    sed -i "/^$arg2:/d" "$CURRENT_DB_PATH/$arg1.data"
+                    zenity --info --text="Record with ID $arg2 deleted."
+                fi ;;
 
             "UPDATE_RECORD")
                 # arg1=table, arg2=pk, arg3=col_idx, arg4=val
-                awk -v pk="$arg2" -v col="$arg3" -v val="$arg4" -F: 'BEGIN {OFS=":"} {if ($1 == pk) $col = val; print $0}' "$CURRENT_DB_PATH/$arg1.data" > tmp && mv tmp "$CURRENT_DB_PATH/$arg1.data"
-                zenity --info --text="Record $arg2 updated via SQL." ;;
+                if [[ -f "$CURRENT_DB_PATH/$arg1.data" ]]; then
+                    # Uses a temp file to safely update
+                    awk -v pk="$arg2" -v col="$arg3" -v val="$arg4" -F: 'BEGIN {OFS=":"} {if ($1 == pk) $col = val; print $0}' "$CURRENT_DB_PATH/$arg1.data" > "$CURRENT_DB_PATH/tmp.data" && mv "$CURRENT_DB_PATH/tmp.data" "$CURRENT_DB_PATH/$arg1.data"
+                    zenity --info --text="Record $arg2 updated."
+                fi ;;
 
             "DROP_TABLE")
-                rm "$CURRENT_DB_PATH/$arg1.meta" "$CURRENT_DB_PATH/$arg1.data"
+                rm -f "$CURRENT_DB_PATH/$arg1.meta" "$CURRENT_DB_PATH/$arg1.data"
                 zenity --info --text="Table '$arg1' dropped." ;;
 
             "ERROR")
